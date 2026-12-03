@@ -6,6 +6,7 @@ namespace LombokClarion\Console\BuiltIn;
 
 use LombokClarion\Console\Command;
 use LombokClarion\Persistence\EnvConnection;
+use LombokClarion\Security\InMemoryRateLimitStore;
 use LombokClarion\View\AssetManifest;
 use PDO;
 use Throwable;
@@ -75,6 +76,8 @@ final class DoctorCommand implements Command
         private readonly ?\Closure $routeFingerprint = null,
         /** Directories whose source mtimes decide asset-manifest staleness. */
         private readonly ?array $assetSourceDirs = null,
+        /** Returns the bound RateLimitStore; null = unavailable. Powers the LK-B02 warning. */
+        private readonly ?\Closure $rateLimitStoreProbe = null,
     ) {
     }
 
@@ -123,16 +126,21 @@ final class DoctorCommand implements Command
             $this->verdict(extension_loaded($extension), "extension $extension", null);
         }
 
-        // Password hashing: libargon2 ships inside most PHP 8.x builds; the
-        // sodium extension is also checked because some builds route Argon2id
-        // support through it. WARN, not FAIL: the web app boots and serves
-        // without it — only argon2id-based account creation/login hashing
-        // throws (verified: the full test suite skips exactly these paths on
-        // a build without libargon2).
+        // Password hashing — finding LK-B05: the check must match what
+        // Argon2idPasswordHasher ACTUALLY requires, which is the
+        // PASSWORD_ARGON2ID constant. The sodium extension alone does NOT
+        // provide it (sodium ships its own pwhash API; PHP's PASSWORD_*
+        // constants come from libargon2), so the old
+        // `|| extension_loaded('sodium')` let a sodium-but-no-libargon2
+        // build pass doctor and still die mid-pipeline — `migrate` already
+        // ran, `seed` then throws. WARN, not FAIL: the web app boots and
+        // serves without it; only password hashing throws.
         $this->verdict(
-            defined('PASSWORD_ARGON2ID') || extension_loaded('sodium'),
-            'Argon2id password hashing (libargon2/sodium)',
-            'Without it `lombokclarion user:create` throws SecurityException. Enable ext sodium or a PHP build with libargon2.',
+            defined('PASSWORD_ARGON2ID'),
+            defined('PASSWORD_ARGON2ID')
+                ? 'Argon2id password hashing (PASSWORD_ARGON2ID available)'
+                : 'Argon2id password hashing (PASSWORD_ARGON2ID NOT defined in this PHP build)',
+            'Without it `user:create` and any seeder that hashes a password throw after `migrate` already ran — a half-run pipeline. Fix the PHP build: pick a build with libargon2 (Laragon: Menu > PHP > Version), or enable ext sodium AND a build where PASSWORD_ARGON2ID exists. Verify: php bin/lombokclarion doctor',
             warnOnly: true,
         );
 
@@ -370,6 +378,33 @@ final class DoctorCommand implements Command
             );
         } else {
             fwrite($this->out(), "[SKIP] asset freshness — storage/assets.manifest.php absent (dev fallback serves unhashed; run `optimize` before deploying)\n");
+        }
+
+        // Rate-limit reality check (finding LK-B02): the in-memory store
+        // resets on EVERY request when the container is rebuilt per request
+        // (FPM / php -S / cgi) — the limiter looks wired and is a silent
+        // no-op. Verifying the same factory the app resolves keeps doctor's
+        // verdict and the runtime's behaviour from disagreeing.
+        if ($this->rateLimitStoreProbe === null) {
+            fwrite($this->out(), "[SKIP] rate-limit store — container unavailable in this context\n");
+        } else {
+            try {
+                $store = ($this->rateLimitStoreProbe)();
+                $memoryBacked = $store instanceof InMemoryRateLimitStore;
+                $longRunningRuntime = in_array(PHP_SAPI, ['swoole', 'roadrunner', 'workerman', 'frankenphp'], true);
+                $this->verdict(
+                    !$memoryBacked || $longRunningRuntime,
+                    $memoryBacked
+                        ? 'rate-limit store: IN-MEMORY — on FPM / php -S it resets EVERY request, so limits and lockouts are silently ineffective (LK-B02)'
+                        : 'rate-limit store: DB-backed (rate_limit_buckets) — counters survive across requests',
+                    $memoryBacked
+                        ? 'Run `php bin/lombokclarion migrate` to create rate_limit_buckets, or serve the app on a long-running runtime (Swoole/Roadrunner).'
+                        : null,
+                    warnOnly: true,
+                );
+            } catch (Throwable $e) {
+                fwrite($this->out(), "[SKIP] rate-limit store — could not probe: {$e->getMessage()}\n");
+            }
         }
 
         return $failures;

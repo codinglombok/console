@@ -49,10 +49,24 @@ final class OptimizeCommand implements Command
 
     public function run(array $arguments): int
     {
+        // Finding LK-B01: a class used as INSTANCE middleware
+        // (Authorize::role('audit.read'), RateLimit::perMinute(5), …) in
+        // extraRootIds used to fatal `optimize` with a message suggesting the
+        // wrong fix (bind the scalar). Instance middleware is a per-route
+        // VALUE, not a container service — RouteCompiler deliberately never
+        // compiles it. Detect it from the route table and auto-skip with a
+        // warning instead of a fatal.
+        [$rootIds, $skipped] = $this->excludeInstanceMiddleware($this->extraRootIds);
+        foreach ($skipped as $class) {
+            echo "[skip] $class is used as INSTANCE middleware in the route table — removed from extraRootIds.\n"
+                . "       Instance middleware is not a container service and is not compiled; listing it\n"
+                . "       used to fatal optimize with a misleading \"bind the scalar\" hint (finding LK-B01).\n";
+        }
+
         (new ContainerCompiler())->compileToFile(
             $this->devContainer,
             $this->servicesOutputPath,
-            $this->extraRootIds,
+            $rootIds,
             $this->externallyProvided
         );
         echo "Wrote {$this->servicesOutputPath}\n";
@@ -76,5 +90,39 @@ final class OptimizeCommand implements Command
         }
 
         return 0;
+    }
+
+    /**
+     * @param list<class-string> $rootIds
+     * @return array{0: list<class-string>, 1: list<class-string>} filtered ids + skipped classes
+     */
+    private function excludeInstanceMiddleware(array $rootIds): array
+    {
+        if ($this->router === null) {
+            return [$rootIds, []];
+        }
+
+        /** @var list<class-string> $instanceMiddleware */
+        $instanceMiddleware = [];
+        foreach ($this->router->routes() as $route) {
+            foreach ($route->middleware as $middleware) {
+                if (is_object($middleware)) {
+                    $instanceMiddleware[] = get_class($middleware);
+                }
+            }
+        }
+
+        if ($instanceMiddleware === []) {
+            return [$rootIds, []];
+        }
+
+        $flip = array_flip($instanceMiddleware);
+        $skipped = array_values(array_intersect($rootIds, $instanceMiddleware));
+        $filtered = array_values(array_filter(
+            $rootIds,
+            static fn (string $id): bool => !isset($flip[$id])
+        ));
+
+        return [$filtered, $skipped];
     }
 }

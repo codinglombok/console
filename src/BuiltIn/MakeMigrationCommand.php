@@ -24,13 +24,38 @@ use LombokClarion\Console\Command;
  * The target directory and namespace are constructor arguments rather than
  * anything discovered at runtime: this command has no opinion about where an
  * application keeps its migrations, and no way to guess wrong.
+ *
+ * Finding LK-D02 — modular apps keep migrations per module
+ * (`src/<Module>/Infrastructure/Migrations`), not in one directory. Two
+ * non-breaking ways to point at another module:
+ *
+ *  1. Configure named targets once in bootstrap/console.php wiring, then
+ *     select by name on the CLI:
+ *
+ *       new MakeMigrationCommand(defaultDir, defaultNs, targets: [
+ *           'MasterData' => ['dir' => $root . '/src/MasterData/Infrastructure/Migrations',
+ *                            'namespace' => 'Acme\\MasterData\\Infrastructure\\Migrations'],
+ *       ])
+ *       // CLI: make:migration CreateInvoicesTable --target=MasterData
+ *
+ *  2. Or pass the pair inline for a one-off (both flags are required
+ *     together — a file whose declared namespace disagrees with its
+ *     location is exactly the bug this refuses to generate):
+ *
+ *       make:migration CreateInvoicesTable --dir=src/MasterData/Infrastructure/Migrations \
+ *                                          --namespace=Acme\\MasterData\\Infrastructure\\Migrations
  */
 final class MakeMigrationCommand implements Command
 {
+    /**
+     * @param array<string, array{dir: string, namespace: string}> $targets
+     *        named module targets, selectable via --target=
+     */
     public function __construct(
         private readonly string $targetDirectory,
         private readonly string $namespace,
         private readonly string $manifestPathForMessage = 'bootstrap/migrations.php',
+        private readonly array $targets = [],
     ) {
     }
 
@@ -43,6 +68,12 @@ final class MakeMigrationCommand implements Command
     {
         $className = null;
         $table = null;
+        /** @var string|null $targetName */
+        $targetName = null;
+        /** @var string|null $dirFlag */
+        $dirFlag = null;
+        /** @var string|null $nsFlag */
+        $nsFlag = null;
 
         foreach ($arguments as $argument) {
             if (str_starts_with($argument, '--table=')) {
@@ -56,9 +87,42 @@ final class MakeMigrationCommand implements Command
                 continue;
             }
 
+            if (str_starts_with($argument, '--target=')) {
+                $targetName = substr($argument, strlen('--target='));
+
+                if ($targetName === '') {
+                    fwrite(STDERR, "--target= requires a configured target name.\n");
+                    return 1;
+                }
+
+                continue;
+            }
+
+            if (str_starts_with($argument, '--dir=')) {
+                $dirFlag = substr($argument, strlen('--dir='));
+
+                if ($dirFlag === '') {
+                    fwrite(STDERR, "--dir= requires a directory path.\n");
+                    return 1;
+                }
+
+                continue;
+            }
+
+            if (str_starts_with($argument, '--namespace=')) {
+                $nsFlag = substr($argument, strlen('--namespace='));
+
+                if ($nsFlag === '') {
+                    fwrite(STDERR, "--namespace= requires a PHP namespace.\n");
+                    return 1;
+                }
+
+                continue;
+            }
+
             if (str_starts_with($argument, '--')) {
                 fwrite(STDERR, sprintf(
-                    "Unknown argument \"%s\". Usage: make:migration ClassName [--table=NAME]\n",
+                    "Unknown argument \"%s\". Usage: make:migration ClassName [--table=NAME] [--target=MODULE] | [--dir=PATH --namespace=NS]\n",
                     $argument
                 ));
                 return 1;
@@ -72,8 +136,17 @@ final class MakeMigrationCommand implements Command
             $className = $argument;
         }
 
+        // LK-D02 target resolution: --dir + --namespace (pair) > --target >
+        // constructor defaults. A lone --dir or --namespace is an error, not
+        // a guess.
+        [$targetDirectory, $namespace, $resolutionError] = $this->resolveTarget($targetName, $dirFlag, $nsFlag);
+        if ($resolutionError !== null) {
+            fwrite(STDERR, $resolutionError . "\n");
+            return 1;
+        }
+
         if ($className === null) {
-            fwrite(STDERR, "Usage: make:migration ClassName [--table=NAME]\n");
+            fwrite(STDERR, "Usage: make:migration ClassName [--table=NAME] [--target=MODULE] | [--dir=PATH --namespace=NS]\n");
             return 1;
         }
 
@@ -96,15 +169,15 @@ final class MakeMigrationCommand implements Command
             return 1;
         }
 
-        if (!is_dir($this->targetDirectory)) {
+        if (!is_dir($targetDirectory)) {
             fwrite(STDERR, sprintf(
                 "Target directory does not exist: %s\n",
-                $this->targetDirectory
+                $targetDirectory
             ));
             return 1;
         }
 
-        $path = rtrim($this->targetDirectory, '/') . '/' . $className . '.php';
+        $path = rtrim($targetDirectory, '/') . '/' . $className . '.php';
 
         // Never clobber. A generator that overwrote an authored migration
         // would destroy applied history with no undo.
@@ -113,14 +186,14 @@ final class MakeMigrationCommand implements Command
             return 1;
         }
 
-        $written = file_put_contents($path, $this->stub($className, $table));
+        $written = file_put_contents($path, $this->stub($className, $table, $namespace));
 
         if ($written === false) {
             fwrite(STDERR, sprintf("Could not write %s\n", $path));
             return 1;
         }
 
-        $fqcn = $this->namespace . '\\' . $className;
+        $fqcn = $namespace . '\\' . $className;
 
         echo "Created: $path\n";
         echo "\nRegister it yourself in {$this->manifestPathForMessage} — order matters:\n";
@@ -135,7 +208,60 @@ final class MakeMigrationCommand implements Command
         return 0;
     }
 
-    private function stub(string $className, ?string $table): string
+    /**
+     * LK-D02 resolution: --dir + --namespace (both required together) beat
+     * --target=MODULE, which beats the constructor defaults. Returns
+     * [directory, namespace, error] — a non-null error is a hard refusal,
+     * never a guess.
+     *
+     * @return array{0: string, 1: string, 2: string|null}
+     */
+    private function resolveTarget(?string $targetName, ?string $dirFlag, ?string $nsFlag): array
+    {
+        if ($dirFlag !== null || $nsFlag !== null) {
+            if ($dirFlag === null || $nsFlag === null) {
+                return ['', '', '--dir= and --namespace= must be passed TOGETHER — a generated file '
+                    . 'whose declared namespace disagrees with its location is the bug this pair exists to prevent.'];
+            }
+
+            if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*(\\\\[A-Za-z_][A-Za-z0-9_]*)*$/', $nsFlag) !== 1) {
+                return ['', '', sprintf('"%s" is not a valid PHP namespace.', $nsFlag)];
+            }
+
+            $dir = is_dir($dirFlag) ? $dirFlag : (getcwd() . '/' . ltrim($dirFlag, '/'));
+            if (!is_dir($dir)) {
+                return ['', '', sprintf("Target directory does not exist: %s\n", $dir)];
+            }
+
+            return [$dir, $nsFlag, null];
+        }
+
+        if ($targetName !== null) {
+            if ($this->targets === []) {
+                return ['', '', sprintf(
+                    '--target=%s but no targets are configured. Configure named targets in bootstrap/console.php '
+                    . '(targets: [...]), or pass --dir= and --namespace= inline.',
+                    $targetName
+                )];
+            }
+
+            if (!isset($this->targets[$targetName])) {
+                return ['', '', sprintf(
+                    'Unknown target "%s". Configured: %s',
+                    $targetName,
+                    implode(', ', array_keys($this->targets))
+                )];
+            }
+
+            $target = $this->targets[$targetName];
+
+            return [$target['dir'], $target['namespace'], null];
+        }
+
+        return [$this->targetDirectory, $this->namespace, null];
+    }
+
+    private function stub(string $className, ?string $table, string $namespace): string
     {
         $up = $table === null
             ? "        // TODO: describe the schema change, e.g.\n"
@@ -154,7 +280,7 @@ final class MakeMigrationCommand implements Command
 
         declare(strict_types=1);
 
-        namespace {$this->namespace};
+        namespace {$namespace};
 
         use LombokClarion\\Persistence\\Migration;
         use LombokClarion\\Persistence\\SchemaBuilder;

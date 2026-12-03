@@ -163,14 +163,21 @@ final class AuditSecurityCommand implements Command
                 continue;
             }
 
+            // Finding LK-D06: an inline ->public(true) declaration on the
+            // route itself is the greppable form; the CLI flag remains as the
+            // one-off override. Both silence this warning.
+            if ($route->isPublic()) {
+                continue;
+            }
+
             if (in_array($route->method . ':' . $route->path, $public, true)) {
                 continue;
             }
 
             if (!$this->hasMiddleware($route, $this->authMiddlewareClass)) {
                 $warnings[] = "warning: route {$route->method} {$route->path} mutates state with no "
-                    . "{$this->authMiddlewareClass} middleware. If that is intentional, declare it: "
-                    . "--public={$route->method}:{$route->path}";
+                    . "{$this->authMiddlewareClass} middleware. If that is intentional, declare it inline: "
+                    . "{$route->method} {$route->path} ->public(true)  — or once, via --public={$route->method}:{$route->path}";
             }
         }
 
