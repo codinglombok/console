@@ -34,7 +34,7 @@ use LombokClarion\Console\Command;
  *
  *       new MakeMigrationCommand(defaultDir, defaultNs, targets: [
  *           'MasterData' => ['dir' => $root . '/src/MasterData/Infrastructure/Migrations',
- *                            'namespace' => 'Acme\\MasterData\\Infrastructure\\Migrations'],
+ *                            'namespace' => 'App\\MasterData\\Infrastructure\\Migrations'],
  *       ])
  *       // CLI: make:migration CreateInvoicesTable --target=MasterData
  *
@@ -43,7 +43,7 @@ use LombokClarion\Console\Command;
  *     location is exactly the bug this refuses to generate):
  *
  *       make:migration CreateInvoicesTable --dir=src/MasterData/Infrastructure/Migrations \
- *                                          --namespace=Acme\\MasterData\\Infrastructure\\Migrations
+ *                                          --namespace=App\\MasterData\\Infrastructure\\Migrations
  */
 final class MakeMigrationCommand implements Command
 {
