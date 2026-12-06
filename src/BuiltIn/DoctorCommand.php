@@ -78,6 +78,8 @@ final class DoctorCommand implements Command
         private readonly ?array $assetSourceDirs = null,
         /** Returns the bound RateLimitStore; null = unavailable. Powers the LK-B02 warning. */
         private readonly ?\Closure $rateLimitStoreProbe = null,
+        /** Overrides how rootDir/.env reaches the process environment; null = resolve bootstrap/env.php at run() time. */
+        private readonly ?\Closure $envLoader = null,
     ) {
     }
 
@@ -89,6 +91,25 @@ final class DoctorCommand implements Command
     private function err(): mixed
     {
         return $this->stderr ?? STDERR;
+    }
+
+    /**
+     * bootstrap/env.php — the same .env loader autoload.php runs at boot.
+     * First the diagnosed root's own copy (the app being checked owns the
+     * semantics), then the monorepo's (tests and audit jobs build temp app
+     * roots that have a .env but no bootstrap/). Neither present = split
+     * package without a bootstrap/ — process environment only, which is the
+     * behaviour doctor had before this mirror existed.
+     */
+    private function defaultEnvLoader(): ?\Closure
+    {
+        foreach ([$this->rootDir . '/bootstrap/env.php', dirname(__DIR__, 4) . '/bootstrap/env.php'] as $candidate) {
+            if (is_file($candidate)) {
+                return require $candidate;
+            }
+        }
+
+        return null;
     }
 
     public static function signature(): string
@@ -110,6 +131,20 @@ final class DoctorCommand implements Command
 
             fwrite($err, "Usage: doctor [--deep]\n");
             return 1;
+        }
+
+        // doctor judges APP_ENV/APP_KEY/DB_* "against the SAME rules as the
+        // runtime guard" (#44) — but the guard always runs AFTER autoload.php
+        // has loaded the project .env into the process environment. A doctor
+        // pointed at a root other than the boot cwd (CI job, deploy-box check,
+        // tests that build a temp app root) therefore ignored .env entirely
+        // and reported verdicts the real boot would never reach. Mirror the
+        // boot here: the same loader, the same "the real environment always
+        // wins" semantics (bootstrap/env.php) — an exported secret still
+        // beats the file, and a missing .env stays a normal state.
+        $envLoader = $this->envLoader ?? $this->defaultEnvLoader();
+        if ($envLoader !== null) {
+            $envLoader($this->rootDir . '/.env');
         }
 
         $failures = 0;
