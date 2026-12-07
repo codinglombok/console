@@ -35,10 +35,28 @@ final class MigrateCommand implements Command
 {
     /**
      * @param list<class-string<\LombokClarion\Persistence\Migration>> $manifest
+     * @param array<class-string<\LombokClarion\Persistence\Migration>, callable> $factories
+     *
+     * $factories (finding LK-D12): the LK-B03 factory map existed on
+     * MigrationRunner since round 2, but NOTHING passed it from the CLI —
+     * this command hardwired `new $class()`, so a migration with a
+     * constructor dependency (a PDO for a backfill, a hasher, a clock) was
+     * unrunnable outside tests. Wire it where the wiring belongs —
+     * bootstrap/console.php, next to the manifest, from the container if
+     * one is available:
+     *
+     *   new MigrateCommand($connections, require bootstrap/migrations.php, factories: [
+     *       BackfillOrderTotals::class => fn () => new BackfillOrderTotals($connections->write()),
+     *   ]);
+     *
+     * The manifest itself stays a plain ordered list of class-strings: its
+     * job is ORDER, not wiring — teaching it an assoc shape would be the
+     * kind of implicit convention this framework exists to refuse.
      */
     public function __construct(
         private readonly ConnectionManager $connections,
         private readonly array $manifest,
+        private readonly array $factories = [],
     ) {
     }
 
@@ -88,7 +106,10 @@ final class MigrateCommand implements Command
 
         // Migrations are DDL: always the write side, never a read replica,
         // even when one is configured. write() above is not an oversight.
-        $runner = new MigrationRunner($pdo, new SchemaBuilder($pdo, $driver), $driver);
+        // The factories map rides along per connection (finding LK-D12) —
+        // a migration's dependencies are connection-bound exactly like the
+        // manifest itself.
+        $runner = new MigrationRunner($pdo, new SchemaBuilder($pdo, $driver), $driver, $this->factories);
 
         $ran = $runner->migrate($this->manifest);
 

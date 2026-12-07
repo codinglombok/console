@@ -40,11 +40,21 @@ final class SeedCommand implements Command
 {
     /**
      * @param list<class-string<\LombokClarion\Persistence\Seeder>> $manifest
+     * @param array<class-string<\LombokClarion\Persistence\Seeder>, callable> $factories
+     *
+     * $factories (finding LK-D12, same shape as MigrateCommand's): the
+     * LK-B03 factory map existed on SeederRunner since round 2 but nothing
+     * passed it from the CLI. Wire it in bootstrap/console.php:
+     *
+     *   new SeedCommand($connections, require bootstrap/seeders.php, 1, factories: [
+     *       InitialUsersSeeder::class => fn () => new InitialUsersSeeder($hasher),
+     *   ]);
      */
     public function __construct(
         private readonly ConnectionManager $connections,
         private readonly array $manifest,
         private readonly int $defaultSeed = 1,
+        private readonly array $factories = [],
     ) {
     }
 
@@ -141,7 +151,7 @@ final class SeedCommand implements Command
         // not a thing that can succeed, and failing at the first INSERT is a
         // worse message than never offering the option.
         $pdo = $this->connections->write($name);
-        $runner = new SeederRunner($pdo, $this->connections->driver($name));
+        $runner = new SeederRunner($pdo, $this->connections->driver($name), $this->factories);
 
         $context = new SeedContext(
             $this->connections,
