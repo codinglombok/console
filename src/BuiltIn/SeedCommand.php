@@ -55,6 +55,15 @@ final class SeedCommand implements Command
 
     public function run(array $arguments): int
     {
+        // Finding D15: `seed --help` names every registered seeder and what
+        // it writes — the manifest lives in bootstrap/seeders.php, and until
+        // now nothing told a new developer it existed or that a plain `seed`
+        // is deterministic (defaultSeed). Needs no DB connection.
+        if (in_array('--help', $arguments, true)) {
+            $this->printHelp();
+            return 0;
+        }
+
         $connection = null;
         $seedValue = $this->defaultSeed;
         $force = false;
@@ -198,7 +207,38 @@ final class SeedCommand implements Command
         // the one you thought to record.
         echo "Factory seed: $seedValue — pass --seed=$seedValue to reproduce this data.\n";
 
+        // Finding D6 — chain the next step, the way `git` does. The command a
+        // new developer forgets here is `optimize`: seeded data with a stale
+        // asset manifest looks like a broken app.
+        echo "Next: lombokclarion optimize (asset hashes + compiled container), then lombokclarion serve.\n";
+
         return 0;
+    }
+
+    /**
+     * `seed --help` — usage plus the registered manifest with each seeder's
+     * one-line description (Seeder::description()). Listing must not touch
+     * the database, so descriptions are read statically off the classes.
+     */
+    private function printHelp(): void
+    {
+        echo "Usage: seed [--connection=NAME] [--only=Class] [--force] [--seed=N]\n";
+        echo "\nPending-only by default: seeders already recorded in the `seeders` table are skipped, so re-running is safe.\n";
+        echo "--seed=N sets the Factory seed (default {$this->defaultSeed}) — the SAME N always regenerates the SAME data.\n";
+        echo "--force requires --only=Class and re-runs that seeder on top of existing rows.\n";
+        echo "\nRegistered seeders (bootstrap/seeders.php — ORDER MATTERS, parents run before children):\n";
+
+        if ($this->manifest === []) {
+            echo "  (none — add your seeder class to bootstrap/seeders.php)\n";
+            return;
+        }
+
+        foreach ($this->manifest as $seederClass) {
+            $short = substr((string) strrchr('\\' . $seederClass, '\\'), 1);
+            echo "  $short — {$seederClass::description()}\n";
+        }
+
+        echo "\nAlso: seed:status shows what has run on each connection; make:seeder creates a stub (register it by hand).\n";
     }
 
     /**

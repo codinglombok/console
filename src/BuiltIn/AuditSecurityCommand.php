@@ -26,6 +26,13 @@ use LombokClarion\Routing\Router;
  *
  * Flags:
  *  --public=POST:/login  declare a route as intentionally unauthenticated
+ *  --csrf-exempt=POST:/api/v1/auth/login
+ *                        declare a route as intentionally CSRF-exempt — the
+ *                        token-API case (finding LK-D09): a Bearer-authenticated
+ *                        route has no ambient cookie credential, so CSRF has
+ *                        nothing to defend there. Prefer the inline form
+ *                        ->csrfExempt(true) on the route (greppable, reviewable
+ *                        in the same diff); this flag is the one-off override.
  *  --strict              treat warnings as findings (exit 1) — for a codebase
  *                        that has finished triaging them
  */
@@ -58,6 +65,7 @@ final class AuditSecurityCommand implements Command
     public function run(array $arguments): int
     {
         $public = [];
+        $csrfExempt = [];
         $strict = false;
 
         foreach ($arguments as $argument) {
@@ -65,11 +73,13 @@ final class AuditSecurityCommand implements Command
                 $strict = true;
             } elseif (str_starts_with($argument, '--public=')) {
                 $public[] = substr($argument, strlen('--public='));
+            } elseif (str_starts_with($argument, '--csrf-exempt=')) {
+                $csrfExempt[] = substr($argument, strlen('--csrf-exempt='));
             }
         }
 
         $findings = [
-            ...$this->checkCsrf(),
+            ...$this->checkCsrf($csrfExempt),
             ...$this->checkSecurityHeaders(),
             ...$this->checkDebugInProduction(),
         ];
@@ -105,8 +115,20 @@ final class AuditSecurityCommand implements Command
 
     private const MUTATING_METHODS = ['POST', 'PUT', 'PATCH', 'DELETE'];
 
-    /** @return list<string> */
-    private function checkCsrf(): array
+    /**
+     * Finding LK-D09 — a mutating route without CSRF middleware stays a
+     * FINDING unless the deliberate case is DECLARED: inline
+     * `$route->csrfExempt(true)` (the greppable form, reviewed in the same
+     * diff as the route) or the one-off `--csrf-exempt=METHOD:/path` flag.
+     * The intended use is token-API routes (Authorization: Bearer) — no
+     * ambient cookie, so there is nothing for CSRF to defend; a route that
+     * later starts reading the session cookie must REMOVE the exemption,
+     * and this finding returning is that reminder.
+     *
+     * @param list<string> $csrfExempt
+     * @return list<string>
+     */
+    private function checkCsrf(array $csrfExempt = []): array
     {
         $findings = [];
 
@@ -115,8 +137,18 @@ final class AuditSecurityCommand implements Command
                 continue;
             }
 
+            if ($route->isCsrfExempt()) {
+                continue;
+            }
+
+            if (in_array($route->method . ':' . $route->path, $csrfExempt, true)) {
+                continue;
+            }
+
             if (!$this->hasMiddleware($route, $this->csrfMiddlewareClass)) {
-                $findings[] = "route {$route->method} {$route->path}: missing {$this->csrfMiddlewareClass} middleware";
+                $findings[] = "route {$route->method} {$route->path}: missing {$this->csrfMiddlewareClass} middleware. "
+                    . "If this is a token-API route (Bearer/non-ambient credential) the exemption is declared inline: "
+                    . "{$route->method} {$route->path} ->csrfExempt(true)  — or once, via --csrf-exempt={$route->method}:{$route->path}";
             }
         }
 
@@ -163,14 +195,21 @@ final class AuditSecurityCommand implements Command
                 continue;
             }
 
+            // Finding LK-D06: an inline ->public(true) declaration on the
+            // route itself is the greppable form; the CLI flag remains as the
+            // one-off override. Both silence this warning.
+            if ($route->isPublic()) {
+                continue;
+            }
+
             if (in_array($route->method . ':' . $route->path, $public, true)) {
                 continue;
             }
 
             if (!$this->hasMiddleware($route, $this->authMiddlewareClass)) {
                 $warnings[] = "warning: route {$route->method} {$route->path} mutates state with no "
-                    . "{$this->authMiddlewareClass} middleware. If that is intentional, declare it: "
-                    . "--public={$route->method}:{$route->path}";
+                    . "{$this->authMiddlewareClass} middleware. If that is intentional, declare it inline: "
+                    . "{$route->method} {$route->path} ->public(true)  — or once, via --public={$route->method}:{$route->path}";
             }
         }
 

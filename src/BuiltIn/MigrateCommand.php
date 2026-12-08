@@ -94,12 +94,18 @@ final class MigrateCommand implements Command
 
         if ($ran === []) {
             echo "Nothing to migrate on connection \"$name\".\n";
+            echo "Next: seed (demo data) — or user:create with LOMBOKCLARION_PASSWORD set (a real account), then optimize.\n";
             return 0;
         }
 
         foreach ($ran as $migrationClass) {
             echo "Migrated: $migrationClass (on \"$name\")\n";
         }
+
+        // Finding D6 — name the next step instead of leaving the developer on
+        // a schema with zero accounts: `seed` fills demo data, `user:create`
+        // mints a production login, `optimize` finishes the bootstrap chain.
+        echo "Next: seed (demo data) — or user:create with LOMBOKCLARION_PASSWORD set (a real account), then optimize.\n";
 
         return 0;
     }
