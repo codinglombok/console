@@ -128,7 +128,9 @@ final class ServeCommand implements Command
             fwrite($err, "[warn] storage/database.sqlite does not exist yet — pages will 500 on DB access.\n       Fix: php bin/lombokclarion migrate   (then optionally: seed for demo data)\n");
         }
 
-        $url = sprintf('http://%s:%d', $host, $port);
+        // Local dev server is intentionally plain HTTP on loopback/LAN —
+        // production TLS terminates at nginx/FPM/serverless edge (docs/DEPLOYMENT.md).
+        $url = sprintf('http://%s:%d', $host, $port); // NOSONAR php:S5332
 
         fwrite($out, "\n  LombokClarion dev server\n  URL:     $url\n  Docroot: $docroot\n");
         fwrite($out, "  DEV ONLY — single-threaded php -S. Production: nginx/FPM, Docker or serverless (docs/DEPLOYMENT.md).\n  Press Ctrl-C to stop.\n\n");
